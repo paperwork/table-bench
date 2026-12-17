@@ -2,7 +2,7 @@ name: Windows bench
 on:
   workflow_dispatch:
     inputs:
-      rows: { description: 'Rows', required: true, default: '1000000' }
+      rows: { description: 'Rows', required: true, default: '200000 500000 1000000' }
 permissions:
   contents: read
 jobs:
@@ -20,16 +20,17 @@ jobs:
         run: |
           python -c "import os,psutil; print(f'CPUs: {os.cpu_count()}, RAM: {psutil.virtual_memory().total/2**30:.1f} GB')" | tee -a $GITHUB_STEP_SUMMARY
           powershell -c "(Get-CimInstance Win32_Processor).Name; (Get-CimInstance Win32_OperatingSystem).Caption" | tee -a $GITHUB_STEP_SUMMARY
-      - name: Generate data
-        run: |
-          mkdir -p /c/d; python gen.py ${{ inputs.rows }} real /c/d/claims.csv
-          python -c "import os; open('C:/d/bench.key','wb').write(os.urandom(32))"; ls -la /c/d
       - name: Mask and restore
         run: |
-          N=${{ inputs.rows }}; D=/c/d; W=/c/w; mkdir -p $W
+          D=/c/d; mkdir -p $D; python -c "import os; open('C:/d/bench.key','wb').write(os.urandom(32))"
           echo "| Run | exit | time | peak memory |" > $RESULTS; echo "|---|---|---|---|" >> $RESULTS
-          python measure.py "mask $N rows" bin/pm-tables.exe mask --key-file $D/bench.key --out $W/masked.csv --map $W/map.pmm --report $W/report.json $D/claims.csv
-          python measure.py "restore $N rows" bin/pm-tables.exe restore --key-file $D/bench.key --map $W/map.pmm --out $W/restored.csv $W/masked.csv
-          if cmp -s $D/claims.csv $W/restored.csv; then echo "| restored file identical | | | |" >> $RESULTS; else echo "| RESTORE DIFFERS | | | |" >> $RESULTS; fi
-          python leakcheck.py $D/claims.csv $W/masked.csv | tee $W/leak.txt
-          cat $RESULTS; { echo; cat $RESULTS; echo; echo '```'; cat $W/leak.txt | head -16; echo '```'; } >> $GITHUB_STEP_SUMMARY
+          for N in ${{ inputs.rows }}; do
+            python gen.py $N real $D/claims_$N.csv; ls -la $D/claims_$N.csv
+            W=/c/w_$N; mkdir -p $W
+            python measure.py "mask $N rows" bin/pm-tables.exe mask --key-file $D/bench.key --out $W/masked.csv --map $W/map.pmm --report $W/report.json $D/claims_$N.csv
+            python measure.py "restore $N rows" bin/pm-tables.exe restore --key-file $D/bench.key --map $W/map.pmm --out $W/restored.csv $W/masked.csv
+            if cmp -s $D/claims_$N.csv $W/restored.csv; then echo "| $N: restored file identical | | | |" >> $RESULTS; else echo "| $N: RESTORE DIFFERS | | | |" >> $RESULTS; fi
+            python leakcheck.py $D/claims_$N.csv $W/masked.csv | grep leaked | sed "s/^/$N /" | tee -a $W/../leak.txt
+            rm -rf $W $D/claims_$N.csv
+          done
+          cat $RESULTS; { echo; cat $RESULTS; echo; echo '```'; cat /c/leak.txt; echo '```'; } >> $GITHUB_STEP_SUMMARY
